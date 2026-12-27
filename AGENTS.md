@@ -5,15 +5,15 @@
 | Need | Where to look |
 | --- | --- |
 | Project overview and quick start | [README.md](README.md) |
-| Verified per-band envelope and safety ceiling math | `pkg/acoustics/` |
+| Verified per-band envelope and comfort ceiling math | `pkg/acoustics/` |
 | Build, lint, test, and fuzz targets | `Makefile` (`make help`) |
 
 ## Invariants and boundaries
 
-- Use one term per concept, distinguish received, stored, computed, and displayed values, and keep acoustic DSP calculations pure (`caps: []`) with hardware I/O, clocks, and telemetry export at edges.
-- Real-time audio hot paths must carry `@budget(max_heap_allocs: 0)` and prove hard personal discomfort ceilings (`UCL` <= `115.0 dB SPL`) and monotonicity in `pkg/verify` property and fuzz suites.
-- Maintain strict clean-room provenance: build exclusively from peer-reviewed audiological publications (`DSL v5`, `NAL-NL2`, `CAM2`), component datasheets, and open-source academic references (`OpenMHA`, `Tympan`). Never use, decompile, or copy proprietary commercial fitting software, firmware, or protocols.
-- Design for universal audiometric profiles (high-frequency, flat, cookie-bite, and reverse-slope with loudness recruitment) and full right-to-repair modularity (replaceable batteries, unglued serviceable capsules, and standard Bluetooth LE Audio / `Auracast` connectivity).
+- Use canonical studio and personal-audio vocabulary (`EarProfile`, `BandEnvelope`, `knee_mdb`, `comfort_ceiling_mdb`, `canal_reference_cal`) instead of healthcare, diagnostic, or regulatory labels. Keep one term per concept, distinguish received, stored, computed, and displayed values, and keep acoustic DSP calculations pure (`caps: []`) with hardware I/O, clocks, and telemetry export at edges.
+- Real-time audio hot paths must carry `@budget(max_heap_allocs: 0)` and prove hard personal comfort ceilings (`comfort_ceiling_mdb` <= `115.0 dB SPL`) and monotonicity in `pkg/verify` property and fuzz suites.
+- Maintain strict clean-room provenance: build exclusively from peer-reviewed psychoacoustic and loudness-equalization publications (`CAM2` / Moore et al. 2010), component datasheets, and open-source academic DSP references (`OpenMHA`, `Tympan`). Never use, decompile, or copy proprietary audio tuning software, firmware, or protocols.
+- Design for universal personal ear response profiles (bass lift, mid contour, treble lift, flat pass-through, and on-demand room attenuation with tight per-band comfort ceilings) and full right-to-repair modularity (replaceable batteries, unglued serviceable assemblies, breathable `PTFE` membranes, and standard `LC3` / `Auracast` connectivity).
 
 ## Untrusted input and clean-room fixes
 

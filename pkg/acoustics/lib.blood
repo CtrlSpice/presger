@@ -1,58 +1,59 @@
 namespace acoustics
 
-/// Hard physiological sound-pressure limit in milli-decibels SPL (`115.0 dB SPL`).
-/// No prescription band ceiling may ever exceed this constant.
+/// Hard acoustic sound-pressure limit in milli-decibels SPL (`115.0 dB SPL`).
+/// No band comfort ceiling may ever exceed this constant.
 pub const MAX_SAFE_CEILING_MDB: i32 = 115_000i32
 
-/// Lowest valid audiometric floor in milli-decibels SPL (`0.0 dB SPL`).
+/// Lowest valid acoustic floor in milli-decibels SPL (`0.0 dB SPL`).
 pub const MIN_FLOOR_MDB: i32 = 0i32
 
 /// Absolute peak Q1.30 sample magnitude (`2^30`, leaving headroom bit against overflow).
 pub const FULL_SCALE_Q30: i64 = 1_073_741_824i64
 
-/// Constructive errors rejected before a band prescription can exist.
+/// Constructive errors rejected before a band dynamic range envelope can exist.
 @derive(Copy, Eq, Show)
 pub enum BandConfigError {
     FloorBelowZero
-    ThresholdBelowFloor
-    CeilingNotAboveThreshold
+    KneeBelowFloor
+    CeilingNotAboveKnee
     CeilingExceedsHardSafetyLimit
     MaxGainOrAmplitudeInvalid
 }
 
-/// Verified per-band dynamic range prescription (pure, universal across ski-slope,
-/// flat, cookie-bite, and reverse-slope + loudness-recruitment profiles).
+/// Verified per-band dynamic range envelope (pure, universal across bass-lift,
+/// mid-contour, treble-lift, flat pass-through, and treble-shield ear profiles).
 ///
-/// Fields are private so no caller can construct an unvalidated ceiling or
-/// bypass `target_output_mdb` / `clamp_sample_q30`.
+/// Fields are private so no caller can construct an unvalidated personal comfort
+/// ceiling or bypass `target_output_mdb` / `clamp_sample_q30`.
 @derive(Copy, Eq, Show)
 pub struct BandEnvelope {
     priv expansion_floor_mdb: i32
-    priv threshold_mdb: i32
-    priv discomfort_ceiling_mdb: i32
+    priv knee_mdb: i32
+    priv comfort_ceiling_mdb: i32
     priv max_gain_mdb: i32
     priv peak_amplitude_q30: i64
 }
 
-/// Builds a verified per-band envelope when `0 <= floor <= threshold < ceiling <= 115 dB SPL`
-/// and `0 < peak_amplitude_q30 <= FULL_SCALE_Q30`.
+/// Builds a verified band dynamic range envelope when
+/// `0 <= expansion_floor_mdb <= knee_mdb < comfort_ceiling_mdb <= 115 dB SPL`,
+/// `max_gain_mdb >= 0`, and `0 < peak_amplitude_q30 <= FULL_SCALE_Q30`.
 pub fn BandEnvelope.build(
     expansion_floor_mdb: i32,
-    threshold_mdb: i32,
-    discomfort_ceiling_mdb: i32,
+    knee_mdb: i32,
+    comfort_ceiling_mdb: i32,
     max_gain_mdb: i32,
     peak_amplitude_q30: i64,
 ) -> BandEnvelope fails { BandConfigError } {
     if expansion_floor_mdb < MIN_FLOOR_MDB {
         fail .FloorBelowZero
     }
-    if threshold_mdb < expansion_floor_mdb {
-        fail .ThresholdBelowFloor
+    if knee_mdb < expansion_floor_mdb {
+        fail .KneeBelowFloor
     }
-    if discomfort_ceiling_mdb <= threshold_mdb {
-        fail .CeilingNotAboveThreshold
+    if comfort_ceiling_mdb <= knee_mdb {
+        fail .CeilingNotAboveKnee
     }
-    if discomfort_ceiling_mdb > MAX_SAFE_CEILING_MDB {
+    if comfort_ceiling_mdb > MAX_SAFE_CEILING_MDB {
         fail .CeilingExceedsHardSafetyLimit
     }
     if max_gain_mdb < 0i32 || peak_amplitude_q30 <= 0i64 || peak_amplitude_q30 > FULL_SCALE_Q30 {
@@ -60,8 +61,8 @@ pub fn BandEnvelope.build(
     }
     BandEnvelope {
         expansion_floor_mdb
-        threshold_mdb
-        discomfort_ceiling_mdb
+        knee_mdb
+        comfort_ceiling_mdb
         max_gain_mdb
         peak_amplitude_q30
     }
@@ -69,46 +70,47 @@ pub fn BandEnvelope.build(
 
 pub fn BandEnvelope.expansion_floor_mdb(env: BandEnvelope) -> i32 { env.expansion_floor_mdb }
 
-pub fn BandEnvelope.threshold_mdb(env: BandEnvelope) -> i32 { env.threshold_mdb }
+pub fn BandEnvelope.knee_mdb(env: BandEnvelope) -> i32 { env.knee_mdb }
 
-pub fn BandEnvelope.discomfort_ceiling_mdb(env: BandEnvelope) -> i32 { env.discomfort_ceiling_mdb }
+pub fn BandEnvelope.comfort_ceiling_mdb(env: BandEnvelope) -> i32 { env.comfort_ceiling_mdb }
 
 pub fn BandEnvelope.max_gain_mdb(env: BandEnvelope) -> i32 { env.max_gain_mdb }
 
 pub fn BandEnvelope.peak_amplitude_q30(env: BandEnvelope) -> i64 { env.peak_amplitude_q30 }
 
 /// Maps an input band level (`in_mdb`) to a target output band level (`out_mdb`)
-/// with expansion below `expansion_floor_mdb`, wide-dynamic-range compression
-/// between `threshold_mdb` and `discomfort_ceiling_mdb`, and a hard brick-wall
-/// clamp at `discomfort_ceiling_mdb`. Zero heap allocations.
+/// with unity pass-through below the acoustic floor (`expansion_floor_mdb`), ramp
+/// into the compressor knee (`knee_mdb`), wide-dynamic-range compression up to
+/// the personal comfort ceiling (`comfort_ceiling_mdb`), and a hard brick-wall
+/// clamp at `comfort_ceiling_mdb`. Zero heap allocations.
 @budget(max_heap_allocs: 0)
 pub fn BandEnvelope.target_output_mdb(env: BandEnvelope, in_mdb: i32) -> i32 {
     if in_mdb <= env.expansion_floor_mdb {
         return in_mdb
     }
-    let ceiling: i32 = env.discomfort_ceiling_mdb
+    let ceiling: i32 = env.comfort_ceiling_mdb
     if in_mdb >= ceiling {
         return ceiling
     }
     let ceiling64: i64 = ceiling.to_i64()
-    let lifted_low: i64 = env.threshold_mdb.to_i64() + env.max_gain_mdb.to_i64()
+    let lifted_low: i64 = env.knee_mdb.to_i64() + env.max_gain_mdb.to_i64()
     let effective_low: i64 = if lifted_low > ceiling64 {
         ceiling64
     } else {
         lifted_low
     }
-    if in_mdb <= env.threshold_mdb {
-        if env.threshold_mdb == env.expansion_floor_mdb {
+    if in_mdb <= env.knee_mdb {
+        if env.knee_mdb == env.expansion_floor_mdb {
             return effective_low.to_i32()
         }
-        let span_in: i64 = (env.threshold_mdb - env.expansion_floor_mdb).to_i64()
+        let span_in: i64 = (env.knee_mdb - env.expansion_floor_mdb).to_i64()
         let pos: i64 = (in_mdb - env.expansion_floor_mdb).to_i64()
         let floor64: i64 = env.expansion_floor_mdb.to_i64()
         let interp: i64 = floor64 + ((effective_low - floor64) * pos) / span_in
         return if interp > ceiling64 { ceiling } else { interp.to_i32() }
     }
-    let span_comp: i64 = (ceiling - env.threshold_mdb).to_i64()
-    let pos_comp: i64 = (in_mdb - env.threshold_mdb).to_i64()
+    let span_comp: i64 = (ceiling - env.knee_mdb).to_i64()
+    let pos_comp: i64 = (in_mdb - env.knee_mdb).to_i64()
     let out64: i64 = effective_low + ((ceiling64 - effective_low) * pos_comp) / span_comp
     if out64 > ceiling64 {
         ceiling
