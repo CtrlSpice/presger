@@ -4,6 +4,7 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 blood_bin="${BLOOD:-$(command -v blood 2>/dev/null || echo "$HOME/.blood/bin/blood")}"
 export BLOOD_JOBS="${BLOOD_JOBS:-2}"
+export BLOOD_TOOLCHAIN="${BLOOD_TOOLCHAIN:-0.0.23}"
 
 tmp_dir="$(mktemp -d)"
 trap 'rm -rf "$tmp_dir"' EXIT
@@ -40,7 +41,7 @@ EOF
         exit 1
     fi
 
-    if ! printf '%s\n' "$output" | grep -qF '[check] rejected privacy_violation: priv struct literal is sealed to its own package and namespace'; then
+    if [[ "$output" != *'[check] rejected privacy_violation: priv struct literal is sealed to its own package and namespace'* ]]; then
         echo "FAIL: $case_name failed, but not with the expected private-field diagnostic:" >&2
         echo "$output" >&2
         exit 1
