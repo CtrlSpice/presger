@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: Apache-2.0
+# Yosys structural and combinational synthesis check for clamp_q30.
+
+read_verilog sim/rtl/clamp_q30.v
+hierarchy -check -top clamp_q30
+proc
+opt
+check -assert -noinit
+stat

@@ -18,15 +18,69 @@ priv fn check_ceiling_and_monotonicity(
     // Hard safety law 1: output never crosses personal comfort ceiling or 115 dB SPL.
     if out_a > comfort_ceiling_mdb || out_a > MAX_SAFE_CEILING_MDB { return false }
     if out_b > comfort_ceiling_mdb || out_b > MAX_SAFE_CEILING_MDB { return false }
+    // Endpoint and pass-through identity laws.
+    if env.target_output_mdb(floor_mdb) != floor_mdb { return false }
+    if env.target_output_mdb(comfort_ceiling_mdb) != comfort_ceiling_mdb { return false }
+    if in_a <= floor_mdb && out_a != in_a { return false }
+    if in_b <= floor_mdb && out_b != in_b { return false }
     // Monotonicity law 2: quieter input never maps above louder input in the same band.
     if in_a <= in_b && out_a > out_b { return false }
     if in_b <= in_a && out_b > out_a { return false }
-    // Sample brick-wall law 3: clamped Q30 waveform never exceeds band peak amplitude.
+    // Sample brick-wall law 3: clamped Q30 waveform never exceeds band peak amplitude
+    // and leaves in-range samples unchanged.
     let clamped: i64 = env.clamp_sample_q30(sample_q30)
+    if sample_q30 >= -peak_q30 && sample_q30 <= peak_q30 && clamped != sample_q30 { return false }
+    if sample_q30 > peak_q30 && clamped != peak_q30 { return false }
+    if sample_q30 < -peak_q30 && clamped != -peak_q30 { return false }
     clamped <= peak_q30 && clamped >= -peak_q30 && peak_q30 <= FULL_SCALE_Q30
 }
 
-test "BandEnvelope rejects unsafe ceilings and inverted knees" {
+priv fn draw_level_mdb(mut t: std.Tape) -> i32 {
+    if t.bool() {
+        // Acoustic range covering sub-floor through above the 115 dB SPL ceiling.
+        t.int_span(-20_000i64, 140_000i64).to_i32()
+    } else {
+        t.int_span(-2_147_483_648i64, 2_147_483_647i64).to_i32()
+    }
+}
+
+priv fn draw_sample_q30(mut t: std.Tape, peak_q30: i64) -> i64 {
+    let bucket: u64 = t.pick(4u64)
+    if bucket == 0u64 {
+        t.int_span(-peak_q30, peak_q30)
+    } else if bucket == 1u64 {
+        t.int_span(-4_294_967_296i64, 4_294_967_296i64)
+    } else if bucket == 2u64 {
+        if t.bool() {
+            -9_223_372_036_854_775_807i64 - 1i64
+        } else {
+            9_223_372_036_854_775_807i64
+        }
+    } else {
+        t.pick_any().to_i64()
+    }
+}
+
+priv fn check_tape_case(mut t: std.Tape) -> bool {
+    let max_floor: u64 = (MAX_SAFE_CEILING_MDB - 1i32).to_i64().to_u64()
+    let floor_mdb: i32 = t.uint_span(0u64, max_floor).to_i64().to_i32()
+    let max_knee_extra: u64 = (MAX_SAFE_CEILING_MDB - 1i32 - floor_mdb).to_i64().to_u64()
+    let knee_mdb: i32 = floor_mdb + t.uint_span(0u64, max_knee_extra).to_i64().to_i32()
+    let max_ceiling_extra: u64 = (MAX_SAFE_CEILING_MDB - knee_mdb - 1i32).to_i64().to_u64()
+    let comfort_ceiling_mdb: i32 = knee_mdb + 1i32 + t.uint_span(0u64, max_ceiling_extra).to_i64().to_i32()
+    let gain_mdb: i32 = if t.bool() {
+        t.uint_span(0u64, 120_000u64).to_i64().to_i32()
+    } else {
+        t.uint_span(0u64, 2_147_483_647u64).to_i64().to_i32()
+    }
+    let peak_q30: i64 = t.uint_span(1u64, FULL_SCALE_Q30.to_u64()).to_i64()
+    let in_a: i32 = draw_level_mdb(mut t)
+    let in_b: i32 = draw_level_mdb(mut t)
+    let sample_q30: i64 = draw_sample_q30(mut t, peak_q30)
+    check_ceiling_and_monotonicity(floor_mdb, knee_mdb, comfort_ceiling_mdb, gain_mdb, peak_q30, in_a, in_b, sample_q30)
+}
+
+test "BandEnvelope rejects unsafe ceilings, inverted knees, and invalid gain or amplitude" {
     assert (try BandEnvelope.build(-1i32, 20_000i32, 70_000i32, 15_000i32, 500_000i64))
         is .Err(BandConfigError.FloorBelowZero)
     assert (try BandEnvelope.build(30_000i32, 20_000i32, 70_000i32, 15_000i32, 500_000i64))
@@ -35,17 +89,40 @@ test "BandEnvelope rejects unsafe ceilings and inverted knees" {
         is .Err(BandConfigError.CeilingNotAboveKnee)
     assert (try BandEnvelope.build(20_000i32, 40_000i32, 115_001i32, 15_000i32, 500_000i64))
         is .Err(BandConfigError.CeilingExceedsHardSafetyLimit)
+    assert (try BandEnvelope.build(20_000i32, 40_000i32, 90_000i32, -1i32, 500_000i64))
+        is .Err(BandConfigError.MaxGainOrAmplitudeInvalid)
+    assert (try BandEnvelope.build(20_000i32, 40_000i32, 90_000i32, 15_000i32, 0i64))
+        is .Err(BandConfigError.MaxGainOrAmplitudeInvalid)
+    assert (try BandEnvelope.build(20_000i32, 40_000i32, 90_000i32, 15_000i32, -1i64))
+        is .Err(BandConfigError.MaxGainOrAmplitudeInvalid)
+    assert (try BandEnvelope.build(20_000i32, 40_000i32, 90_000i32, 15_000i32, FULL_SCALE_Q30 + 1i64))
+        is .Err(BandConfigError.MaxGainOrAmplitudeInvalid)
 }
 
-test "universal ear response bands: treble-tilt lift and bass-warmth lift with treble comfort ceiling" {
-    // Treble-tilt 4 kHz band: compressor knee 55 dB, personal comfort ceiling 95 dB, +25 dB lift.
+test "universal ear response bands: accessors, pass-through, ramps, compression, and Q30 clamp" {
+    // Treble-tilt 4 kHz band: floor 25 dB, knee 55 dB, personal comfort ceiling 95 dB, +25 dB lift.
     let .Ok(treble_lift_4k) = try BandEnvelope.build(25_000i32, 55_000i32, 95_000i32, 25_000i32, 800_000_000i64) else {
         assert false
         return
     }
+    assert treble_lift_4k.expansion_floor_mdb() == 25_000i32
     assert treble_lift_4k.knee_mdb() == 55_000i32
     assert treble_lift_4k.comfort_ceiling_mdb() == 95_000i32
+    assert treble_lift_4k.max_gain_mdb() == 25_000i32
+    assert treble_lift_4k.peak_amplitude_q30() == 800_000_000i64
+
+    // Unity pass-through at and below floor (including negative input levels).
+    assert treble_lift_4k.target_output_mdb(25_000i32) == 25_000i32
+    assert treble_lift_4k.target_output_mdb(10_000i32) == 10_000i32
+    assert treble_lift_4k.target_output_mdb(-5_000i32) == -5_000i32
+
+    // Interior floor-to-knee ramp: midpoint 40 dB maps halfway between 25 dB and 80 dB (52.5 dB).
+    assert treble_lift_4k.target_output_mdb(40_000i32) == 52_500i32
     assert treble_lift_4k.target_output_mdb(55_000i32) == 80_000i32
+
+    // Interior knee-to-ceiling compression: midpoint 75 dB maps halfway between 80 dB and 95 dB (87.5 dB).
+    assert treble_lift_4k.target_output_mdb(75_000i32) == 87_500i32
+    assert treble_lift_4k.target_output_mdb(95_000i32) == 95_000i32
     assert treble_lift_4k.target_output_mdb(110_000i32) == 95_000i32
 
     // Bass-warmth 250 Hz band (+22 dB lift) paired with a treble-shield 6 kHz band
@@ -60,34 +137,23 @@ test "universal ear response bands: treble-tilt lift and bass-warmth lift with t
     }
     assert bass_lift_250.target_output_mdb(45_000i32) == 67_000i32
     assert shielded_6k.target_output_mdb(85_000i32) == 62_000i32
+
+    // Q30 clamp preserves in-range samples and brick-walls out-of-range samples.
+    assert shielded_6k.clamp_sample_q30(0i64) == 0i64
+    assert shielded_6k.clamp_sample_q30(120_000_000i64) == 120_000_000i64
+    assert shielded_6k.clamp_sample_q30(-120_000_000i64) == -120_000_000i64
+    assert shielded_6k.clamp_sample_q30(55_123_456i64) == 55_123_456i64
+    assert shielded_6k.clamp_sample_q30(-55_123_456i64) == -55_123_456i64
     assert shielded_6k.clamp_sample_q30(900_000_000i64) == 120_000_000i64
     assert shielded_6k.clamp_sample_q30(-900_000_000i64) == -120_000_000i64
 }
 
 test "property: BandEnvelope never exceeds personal comfort ceiling and stays monotonic" {
     verify.property(.{ name: "band_envelope_safety_and_monotonicity", seed: 401u64, trials: 512u64 }) { mut t =>
-        let floor_mdb: i32 = t.uint_span(0u64, 40_000u64).to_i64().to_i32()
-        let knee_mdb: i32 = floor_mdb + t.uint_span(0u64, 30_000u64).to_i64().to_i32()
-        let max_extra: u64 = (MAX_SAFE_CEILING_MDB - knee_mdb - 1i32).to_i64().to_u64()
-        let comfort_ceiling_mdb: i32 = knee_mdb + 1i32 + t.uint_span(0u64, max_extra).to_i64().to_i32()
-        let gain_mdb: i32 = t.uint_span(0u64, 45_000u64).to_i64().to_i32()
-        let peak_q30: i64 = t.uint_span(1u64, 1_073_741_824u64).to_i64()
-        let in_a: i32 = t.uint_span(0u64, 150_000u64).to_i64().to_i32() - 10_000i32
-        let in_b: i32 = t.uint_span(0u64, 150_000u64).to_i64().to_i32() - 10_000i32
-        let sample_q30: i64 = t.uint_span(0u64, 4_294_967_296u64).to_i64() - 2_147_483_648i64
-        check_ceiling_and_monotonicity(floor_mdb, knee_mdb, comfort_ceiling_mdb, gain_mdb, peak_q30, in_a, in_b, sample_q30)
+        check_tape_case(mut t)
     }
 }
 
 test "fuzz: BandEnvelope safety ceiling and Q30 sample clamp" (_seed: u64, mut t: std.Tape) {
-    let floor_mdb: i32 = t.uint_span(0u64, 40_000u64).to_i64().to_i32()
-    let knee_mdb: i32 = floor_mdb + t.uint_span(0u64, 30_000u64).to_i64().to_i32()
-    let max_extra: u64 = (MAX_SAFE_CEILING_MDB - knee_mdb - 1i32).to_i64().to_u64()
-    let comfort_ceiling_mdb: i32 = knee_mdb + 1i32 + t.uint_span(0u64, max_extra).to_i64().to_i32()
-    let gain_mdb: i32 = t.uint_span(0u64, 45_000u64).to_i64().to_i32()
-    let peak_q30: i64 = t.uint_span(1u64, 1_073_741_824u64).to_i64()
-    let in_a: i32 = t.uint_span(0u64, 150_000u64).to_i64().to_i32() - 10_000i32
-    let in_b: i32 = t.uint_span(0u64, 150_000u64).to_i64().to_i32() - 10_000i32
-    let sample_q30: i64 = t.uint_span(0u64, 4_294_967_296u64).to_i64() - 2_147_483_648i64
-    assert check_ceiling_and_monotonicity(floor_mdb, knee_mdb, comfort_ceiling_mdb, gain_mdb, peak_q30, in_a, in_b, sample_q30)
+    assert check_tape_case(mut t)
 }

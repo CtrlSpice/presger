@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+# Headless batch Renode smoke script for build/sim/mcu/cortex_m33_smoke.elf.
+# Verifies mailbox at 0x20000000 equals 0x50524553 ("PRES") and exits cleanly.
+# Run with: renode --disable-xwt --plain --port -1 -e "include @sim/mcu/renode_smoke.resc"
+
+mach create "presger-m33-smoke"
+machine LoadPlatformDescription @sim/mcu/cortex_m33_smoke.repl
+sysbus LoadELF @build/sim/mcu/cortex_m33_smoke.elf
+cpu VectorTableOffset 0x10000000
+emulation RunFor "0.05"
+python "import System; val = self.Machine['sysbus'].ReadDoubleWord(0x20000000); System.Console.WriteLine('PASS: renode cortex-m33 mailbox=0x%08X' % val) if val == 0x50524553 else (System.Console.Error.WriteLine('FAIL: renode cortex-m33 mailbox=0x%08X' % val) or System.Environment.Exit(1))"
+quit

@@ -1,0 +1,6 @@
+Package {
+    name: "wav"
+    caps: []
+    deps: [Dep { name: "acoustics", source: .Path { path: "../acoustics" } }]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}
