@@ -59,12 +59,13 @@ def build_nozzle_collar() -> bd.Solid:
                 height=lip_height,
                 align=(bd.Align.CENTER, bd.Align.CENTER, bd.Align.MIN),
             )
-        bd.Cylinder(
-            radius=BORE_INNER_RADIUS_MM,
-            height=COLLAR_LENGTH_MM + 2.0,
-            align=(bd.Align.CENTER, bd.Align.CENTER, bd.Align.CENTER),
-            mode=bd.Mode.SUBTRACT,
-        )
+        with bd.Locations((0.0, 0.0, -1.0)):
+            bd.Cylinder(
+                radius=BORE_INNER_RADIUS_MM,
+                height=COLLAR_LENGTH_MM + 2.0,
+                align=(bd.Align.CENTER, bd.Align.CENTER, bd.Align.MIN),
+                mode=bd.Mode.SUBTRACT,
+            )
     collar = part.part
     collar.label = "nozzle_collar"
     return collar
@@ -78,12 +79,13 @@ def build_snap_clip_ring() -> bd.Solid:
             height=RING_HEIGHT_MM,
             align=(bd.Align.CENTER, bd.Align.CENTER, bd.Align.MIN),
         )
-        bd.Cylinder(
-            radius=RING_INNER_RADIUS_MM,
-            height=RING_HEIGHT_MM + 2.0,
-            align=(bd.Align.CENTER, bd.Align.CENTER, bd.Align.CENTER),
-            mode=bd.Mode.SUBTRACT,
-        )
+        with bd.Locations((0.0, 0.0, -1.0)):
+            bd.Cylinder(
+                radius=RING_INNER_RADIUS_MM,
+                height=RING_HEIGHT_MM + 2.0,
+                align=(bd.Align.CENTER, bd.Align.CENTER, bd.Align.MIN),
+                mode=bd.Mode.SUBTRACT,
+            )
         with bd.Locations((RING_OUTER_RADIUS_MM / 2.0 + 0.5, 0.0, RING_HEIGHT_MM / 2.0)):
             bd.Box(
                 RING_OUTER_RADIUS_MM + 2.0,
@@ -120,16 +122,52 @@ def verify_assembly(collar: bd.Solid, ring: bd.Solid, assembly: bd.Compound) -> 
         f"Unexpected Z span: {bbox.size.Z:.4f} vs {COLLAR_LENGTH_MM:.4f}"
     )
 
+    expected_collar_vol = math.pi * (
+        (COLLAR_OUTER_RADIUS_MM**2 - BORE_INNER_RADIUS_MM**2) * COLLAR_LENGTH_MM
+        + (RETENTION_LIP_OUTER_RADIUS_MM**2 - COLLAR_OUTER_RADIUS_MM**2)
+        * (RETENTION_LIP_END_Z_MM - RETENTION_LIP_START_Z_MM)
+    )
+    assert math.isclose(collar.volume, expected_collar_vol, rel_tol=1e-4, abs_tol=1e-2), (
+        f"Unexpected collar volume: {collar.volume:.4f} vs {expected_collar_vol:.4f} mm^3"
+    )
+
+    ring_interference = collar & ring
+    ring_interference_vol = 0.0 if ring_interference is None else float(ring_interference.volume)
+    assert ring_interference_vol < MAX_BORE_INTERSECTION_VOLUME_MM3, (
+        f"Collar and snap-clip ring interfere: {ring_interference_vol:.6e} mm^3"
+    )
+
     probe_radius = BORE_INNER_RADIUS_MM - BORE_CLEARANCE_PROBE_MARGIN_MM
-    bore_probe = bd.Cylinder(
-        radius=probe_radius,
-        height=COLLAR_LENGTH_MM + 2.0,
-        align=(bd.Align.CENTER, bd.Align.CENTER, bd.Align.CENTER),
+    with bd.BuildPart() as bore_probe_part:
+        with bd.Locations((0.0, 0.0, -1.0)):
+            bd.Cylinder(
+                radius=probe_radius,
+                height=COLLAR_LENGTH_MM + 2.0,
+                align=(bd.Align.CENTER, bd.Align.CENTER, bd.Align.MIN),
+            )
+    bore_probe = bore_probe_part.part
+    probe_bbox = bore_probe.bounding_box()
+    assert probe_bbox.min.Z <= -0.5 and probe_bbox.max.Z >= COLLAR_LENGTH_MM + 0.5, (
+        f"Unexpected bore probe Z span: {probe_bbox.min.Z:.4f}..{probe_bbox.max.Z:.4f} mm"
     )
     intersection = assembly & bore_probe
     intersection_volume = 0.0 if intersection is None else float(intersection.volume)
     assert intersection_volume < MAX_BORE_INTERSECTION_VOLUME_MM3, (
         f"Acoustic bore obstructed: intersection volume {intersection_volume:.6e} mm^3"
+    )
+
+    with bd.BuildPart() as upper_bore_probe_part:
+        with bd.Locations((0.0, 0.0, 4.0)):
+            bd.Cylinder(
+                radius=probe_radius,
+                height=COLLAR_LENGTH_MM - 4.0,
+                align=(bd.Align.CENTER, bd.Align.CENTER, bd.Align.MIN),
+            )
+    upper_bore_probe = upper_bore_probe_part.part
+    upper_intersection = assembly & upper_bore_probe
+    upper_intersection_volume = 0.0 if upper_intersection is None else float(upper_intersection.volume)
+    assert upper_intersection_volume < MAX_BORE_INTERSECTION_VOLUME_MM3, (
+        f"Upper acoustic bore (Z=4..6 mm) obstructed: {upper_intersection_volume:.6e} mm^3"
     )
 
 

@@ -18,6 +18,11 @@
 #define INT64_MAX_VAL   (9223372036854775807LL)
 
 extern uint32_t _estack;
+extern uint32_t _sidata;
+extern uint32_t _sdata;
+extern uint32_t _edata;
+extern uint32_t _sbss;
+extern uint32_t _ebss;
 
 __attribute__((section(".mailbox"), used))
 volatile uint32_t g_smoke_mailbox;
@@ -36,6 +41,7 @@ static __attribute__((noreturn)) void fail_and_exit(void) {
     semihost_exit(ADP_RUNTIME_ERR);
 }
 
+/* Precondition: 1 <= peak_amplitude_q30 <= FULL_SCALE_Q30 (validated by BandEnvelope.build). */
 static __attribute__((noinline)) int64_t clamp_sample_q30(
     int64_t sample_q30,
     int64_t peak_amplitude_q30
@@ -151,10 +157,27 @@ static int run_smoke_tests(void) {
 }
 
 __attribute__((noreturn)) void HardFault_Handler(void) {
+    /* Preserve a finalized smoke-test verdict (for example if semihosting bkpt faults in Renode). */
+    if (g_smoke_mailbox == MAILBOX_PASS || g_smoke_mailbox == MAILBOX_FAIL) {
+        for (;;) {
+            __asm__ volatile("wfi");
+        }
+    }
     fail_and_exit();
 }
 
 __attribute__((noreturn)) void Reset_Handler(void) {
+    const uint32_t *src = &_sidata;
+    volatile uint32_t *dst = &_sdata;
+    while (dst < &_edata) {
+        *dst++ = *src++;
+    }
+    dst = &_sbss;
+    while (dst < &_ebss) {
+        *dst++ = 0u;
+    }
+    g_smoke_mailbox = 0u;
+
     if (!run_smoke_tests()) {
         fail_and_exit();
     }

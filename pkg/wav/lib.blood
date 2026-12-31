@@ -292,6 +292,10 @@ pub fn parse_wav_header(bytes: [u8]) -> WavDataSpan fails { Error } {
             parsed_spec = .Some(spec)
         } else if match_tag(bytes, offset, 100u8, 97u8, 116u8, 97u8) {
             // "data" chunk
+            // Microsoft RIFF/WAVE 1.0 requires "fmt " to appear before "data".
+            if parsed_spec is .None {
+                fail .MissingFmtChunk
+            }
             if data_chunk is .Some(_) {
                 fail .DuplicateDataChunk
             }
@@ -360,16 +364,23 @@ pub fn decode_wav_q30(bytes: [u8]) -> DecodedWav fails { Error } {
     }
 }
 
-/// Encodes interleaved Q1.30 samples into a standard RIFF/WAVE PCM16 or PCM24 byte buffer.
-pub fn encode_wav_q30(spec: WavSpec, samples_q30: [i64]) -> Vec<u8> fails { Error } {
+/// Validates sample count frame alignment and `MAX_WAV_FRAMES` before encoding.
+@budget(max_heap_allocs: 0)
+priv fn validate_encode_sample_count(spec: WavSpec, sample_count: u64) -> u64 fails { Error } {
     let channel_count: u64 = spec.channels().channel_count().to_u64()
-    if samples_q30.len() % channel_count != 0u64 {
+    if sample_count % channel_count != 0u64 {
         fail .SampleCountNotFrameAligned
     }
-    let frame_count: u64 = samples_q30.len() / channel_count
+    let frame_count: u64 = sample_count / channel_count
     if frame_count > MAX_WAV_FRAMES {
         fail .FrameLimitExceeded
     }
+    frame_count
+}
+
+/// Encodes interleaved Q1.30 samples into a standard RIFF/WAVE PCM16 or PCM24 byte buffer.
+pub fn encode_wav_q30(spec: WavSpec, samples_q30: [i64]) -> Vec<u8> fails { Error } {
+    let _frame_count: u64 = validate_encode_sample_count(spec, samples_q30.len())?
     let data_byte_len: u64 = samples_q30.len() * spec.bit_depth().bytes_per_sample()
     let pad_byte: u64 = data_byte_len % 2u64
     let riff_size: u64 = 36u64 + data_byte_len + pad_byte

@@ -119,10 +119,142 @@ priv fn check_container_roundtrip_tape(mut t: std.Tape) -> bool {
     true
 }
 
+priv fn build_structured_untrusted_wav(mut t: std.Tape) -> Vec<u8> {
+    let body_b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(128u64)
+    body_b.push_str("WAVE")
+
+    let num_chunks: u64 = t.uint_span(0u64, 4u64)
+    let ci: u64 = 0u64
+    while ci < num_chunks {
+        let tag_kind: u64 = t.pick(4u64)
+        let payload_b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(32u64)
+        if tag_kind == 0u64 {
+            body_b.push_str("fmt ")
+            if t.bool() {
+                // Valid-ish PCM fmt payload with 16-byte, 18-byte, or arbitrary size.
+                let fmt_kind: u64 = t.pick(3u64)
+                let audio_fmt: u16 = if t.bool() { 1u16 } else { t.uint_span(0u64, 65_535u64).to_u16() }
+                let channels: u16 = if t.bool() {
+                    if t.bool() { 1u16 } else { 2u16 }
+                } else {
+                    t.uint_span(0u64, 8u64).to_u16()
+                }
+                let sample_rate: u32 = if t.bool() { 48_000u32 } else { t.uint_span(0u64, 200_000u64).to_u32() }
+                let bits: u16 = if t.bool() {
+                    if t.bool() { 16u16 } else { 24u16 }
+                } else {
+                    t.uint_span(0u64, 64u64).to_u16()
+                }
+                let computed_align: u16 = channels * (bits / 8u16)
+                let block_align: u16 = if t.bool() { computed_align } else { t.uint_span(0u64, 32u64).to_u16() }
+                let byte_rate: u32 = if t.bool() { sample_rate * block_align.to_u32() } else { t.uint_span(0u64, 1_000_000u64).to_u32() }
+                payload_b.push_u16_le(audio_fmt)
+                payload_b.push_u16_le(channels)
+                payload_b.push_u32_le(sample_rate)
+                payload_b.push_u32_le(byte_rate)
+                payload_b.push_u16_le(block_align)
+                payload_b.push_u16_le(bits)
+                if fmt_kind == 1u64 {
+                    let cb_size: u16 = if t.bool() { 0u16 } else { t.uint_span(1u64, 32u64).to_u16() }
+                    payload_b.push_u16_le(cb_size)
+                } else if fmt_kind == 2u64 {
+                    let extra_len: u64 = t.uint_span(0u64, 8u64)
+                    let ei: u64 = 0u64
+                    while ei < extra_len {
+                        payload_b.push_byte(t.uint_span(0u64, 255u64).to_u8())
+                        ei = ei + 1u64
+                    }
+                }
+            } else {
+                let raw_fmt_len: u64 = t.uint_span(0u64, 24u64)
+                let ri: u64 = 0u64
+                while ri < raw_fmt_len {
+                    payload_b.push_byte(t.uint_span(0u64, 255u64).to_u8())
+                    ri = ri + 1u64
+                }
+            }
+        } else {
+            if tag_kind == 1u64 {
+                body_b.push_str("data")
+            } else if tag_kind == 2u64 {
+                body_b.push_str("JUNK")
+            } else {
+                body_b.push_byte(t.uint_span(0u64, 255u64).to_u8())
+                body_b.push_byte(t.uint_span(0u64, 255u64).to_u8())
+                body_b.push_byte(t.uint_span(0u64, 255u64).to_u8())
+                body_b.push_byte(t.uint_span(0u64, 255u64).to_u8())
+            }
+            let payload_len: u64 = t.uint_span(0u64, 20u64)
+            let pi: u64 = 0u64
+            while pi < payload_len {
+                payload_b.push_byte(t.uint_span(0u64, 255u64).to_u8())
+                pi = pi + 1u64
+            }
+        }
+
+        let payload_vec: Vec<u8> = std.bytes.Bytes.into_vec(payload_b)
+        let payload_len_u64: u64 = payload_vec.len()
+        let chunk_size_mode: u64 = t.pick(5u64)
+        let declared_chunk_size: u32 = if chunk_size_mode == 0u64 {
+            payload_len_u64.to_u32()
+        } else if chunk_size_mode == 1u64 {
+            (payload_len_u64 + 1u64).to_u32()
+        } else if chunk_size_mode == 2u64 {
+            if payload_len_u64 > 0u64 { (payload_len_u64 - 1u64).to_u32() } else { 0u32 }
+        } else if chunk_size_mode == 3u64 {
+            0xFFFFFFFFu32
+        } else {
+            t.uint_span(0u64, 64u64).to_u32()
+        }
+        body_b.push_u32_le(declared_chunk_size)
+        body_b.push_bytes(payload_vec.view_of())
+        if payload_len_u64 % 2u64 == 1u64 && t.bool() {
+            body_b.push_byte(0u8)
+        }
+        ci = ci + 1u64
+    }
+
+    let trailing_len: u64 = t.uint_span(0u64, 7u64)
+    let ti: u64 = 0u64
+    while ti < trailing_len {
+        body_b.push_byte(t.uint_span(0u64, 255u64).to_u8())
+        ti = ti + 1u64
+    }
+
+    let body_vec: Vec<u8> = std.bytes.Bytes.into_vec(body_b)
+    let body_len_u64: u64 = body_vec.len()
+    let riff_size_mode: u64 = t.pick(5u64)
+    let declared_riff_size: u32 = if riff_size_mode == 0u64 {
+        body_len_u64.to_u32()
+    } else if riff_size_mode == 1u64 {
+        if body_len_u64 > 0u64 { (body_len_u64 - 1u64).to_u32() } else { 0u32 }
+    } else if riff_size_mode == 2u64 {
+        (body_len_u64 + 1u64).to_u32()
+    } else if riff_size_mode == 3u64 {
+        0xFFFFFFFFu32
+    } else {
+        t.uint_span(0u64, 160u64).to_u32()
+    }
+
+    let out_b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(8u64 + body_len_u64)
+    out_b.push_str("RIFF")
+    out_b.push_u32_le(declared_riff_size)
+    out_b.push_bytes(body_vec.view_of())
+    std.bytes.Bytes.into_vec(out_b)
+}
+
 priv fn check_untrusted_decode_never_traps(mut t: std.Tape) -> bool {
-    let raw: Vec<u8> = t.bytes(128u64)
+    let raw: Vec<u8> = if t.bool() {
+        t.bytes(128u64)
+    } else {
+        build_structured_untrusted_wav(mut t)
+    }
     match try decode_wav_q30(raw.view_of()) {
-        .Ok(_) => true
+        .Ok(decoded) => {
+            let channels: u64 = decoded.spec.channels().channel_count().to_u64()
+            let sample_count: u64 = decoded.samples_q30.len()
+            sample_count % channels == 0u64 && (sample_count / channels) <= MAX_WAV_FRAMES
+        }
         .Err(_) => true
     }
 }
@@ -455,7 +587,7 @@ test "all Error rejection branches are enforced" {
     let oob: Vec<u8> = std.bytes.Bytes.into_vec(oob_b)
     assert (try parse_wav_header(oob.view_of())) is .Err(Error.ChunkOutOfBounds)
 
-    // FrameLimitExceeded (declared data length > MAX_WAV_FRAMES * block_align)
+    // ChunkOutOfBounds when declared riff_size exceeds buffer length
     let huge_b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(48u64)
     let huge_data_len: u32 = ((MAX_WAV_FRAMES + 1u64) * 2u64).to_u32()
     huge_b.push_str("RIFF")
@@ -475,18 +607,179 @@ test "all Error rejection branches are enforced" {
     // Header claims riff_size beyond buffer length, so it fails bounds checking first.
     assert (try parse_wav_header(huge_check.view_of())) is .Err(Error.ChunkOutOfBounds)
 
+    // data appearing before fmt must fail MissingFmtChunk
+    let data_before_fmt_b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(48u64)
+    data_before_fmt_b.push_str("RIFF")
+    data_before_fmt_b.push_u32_le(38u32)
+    data_before_fmt_b.push_str("WAVE")
+    data_before_fmt_b.push_str("data")
+    data_before_fmt_b.push_u32_le(2u32)
+    data_before_fmt_b.push_bytes(two_bytes)
+    data_before_fmt_b.push_str("fmt ")
+    data_before_fmt_b.push_u32_le(16u32)
+    data_before_fmt_b.push_u16_le(1u16)
+    data_before_fmt_b.push_u16_le(1u16)
+    data_before_fmt_b.push_u32_le(48_000u32)
+    data_before_fmt_b.push_u32_le(96_000u32)
+    data_before_fmt_b.push_u16_le(2u16)
+    data_before_fmt_b.push_u16_le(16u16)
+    let data_before_fmt: Vec<u8> = std.bytes.Bytes.into_vec(data_before_fmt_b)
+    assert (try parse_wav_header(data_before_fmt.view_of())) is .Err(Error.MissingFmtChunk)
+
+    // chunk_size extending past riff_end while riff_size <= bytes.len() - 8
+    let chunk_past_riff_b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(28u64)
+    chunk_past_riff_b.push_str("RIFF")
+    chunk_past_riff_b.push_u32_le(12u32)
+    chunk_past_riff_b.push_str("WAVE")
+    chunk_past_riff_b.push_str("JUNK")
+    chunk_past_riff_b.push_u32_le(4u32)
+    chunk_past_riff_b.push_bytes(four_bytes)
+    chunk_past_riff_b.push_bytes(four_bytes)
+    let chunk_past_riff: Vec<u8> = std.bytes.Bytes.into_vec(chunk_past_riff_b)
+    assert (try parse_wav_header(chunk_past_riff.view_of())) is .Err(Error.ChunkOutOfBounds)
+
+    // 0xFFFFFFFF riff_size and 0xFFFFFFFF chunk_size overflow guards
+    let max_riff_b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(20u64)
+    max_riff_b.push_str("RIFF")
+    max_riff_b.push_u32_le(0xFFFFFFFFu32)
+    max_riff_b.push_str("WAVE")
+    max_riff_b.push_str("JUNK")
+    max_riff_b.push_u32_le(0u32)
+    let max_riff: Vec<u8> = std.bytes.Bytes.into_vec(max_riff_b)
+    assert (try parse_wav_header(max_riff.view_of())) is .Err(Error.ChunkOutOfBounds)
+
+    let max_chunk_b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(20u64)
+    max_chunk_b.push_str("RIFF")
+    max_chunk_b.push_u32_le(12u32)
+    max_chunk_b.push_str("WAVE")
+    max_chunk_b.push_str("JUNK")
+    max_chunk_b.push_u32_le(0xFFFFFFFFu32)
+    let max_chunk: Vec<u8> = std.bytes.Bytes.into_vec(max_chunk_b)
+    assert (try parse_wav_header(max_chunk.view_of())) is .Err(Error.ChunkOutOfBounds)
+
+    // Trailing 1 and 7 bytes inside riff_size (riff_end - offset < 8)
+    let trail1_b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(48u64)
+    trail1_b.push_str("RIFF")
+    trail1_b.push_u32_le(39u32)
+    trail1_b.push_str("WAVE")
+    trail1_b.push_str("fmt ")
+    trail1_b.push_u32_le(16u32)
+    trail1_b.push_u16_le(1u16)
+    trail1_b.push_u16_le(1u16)
+    trail1_b.push_u32_le(48_000u32)
+    trail1_b.push_u32_le(96_000u32)
+    trail1_b.push_u16_le(2u16)
+    trail1_b.push_u16_le(16u16)
+    trail1_b.push_str("data")
+    trail1_b.push_u32_le(2u32)
+    trail1_b.push_bytes(two_bytes)
+    trail1_b.push_byte(0u8)
+    let trail1: Vec<u8> = std.bytes.Bytes.into_vec(trail1_b)
+    assert (try parse_wav_header(trail1.view_of())) is .Err(Error.ChunkOutOfBounds)
+
+    let trail7_b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(56u64)
+    trail7_b.push_str("RIFF")
+    trail7_b.push_u32_le(45u32)
+    trail7_b.push_str("WAVE")
+    trail7_b.push_str("fmt ")
+    trail7_b.push_u32_le(16u32)
+    trail7_b.push_u16_le(1u16)
+    trail7_b.push_u16_le(1u16)
+    trail7_b.push_u32_le(48_000u32)
+    trail7_b.push_u32_le(96_000u32)
+    trail7_b.push_u16_le(2u16)
+    trail7_b.push_u16_le(16u16)
+    trail7_b.push_str("data")
+    trail7_b.push_u32_le(2u32)
+    trail7_b.push_bytes(two_bytes)
+    trail7_b.push_str("1234567")
+    let trail7: Vec<u8> = std.bytes.Bytes.into_vec(trail7_b)
+    assert (try parse_wav_header(trail7.view_of())) is .Err(Error.ChunkOutOfBounds)
+
+    // Odd-length final JUNK chunk at exact riff_end without pad byte
+    let odd_junk_end_b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(60u64)
+    odd_junk_end_b.push_str("RIFF")
+    odd_junk_end_b.push_u32_le(49u32)
+    odd_junk_end_b.push_str("WAVE")
+    odd_junk_end_b.push_str("fmt ")
+    odd_junk_end_b.push_u32_le(16u32)
+    odd_junk_end_b.push_u16_le(1u16)
+    odd_junk_end_b.push_u16_le(1u16)
+    odd_junk_end_b.push_u32_le(48_000u32)
+    odd_junk_end_b.push_u32_le(96_000u32)
+    odd_junk_end_b.push_u16_le(2u16)
+    odd_junk_end_b.push_u16_le(16u16)
+    odd_junk_end_b.push_str("data")
+    odd_junk_end_b.push_u32_le(2u32)
+    odd_junk_end_b.push_bytes(two_bytes)
+    odd_junk_end_b.push_str("JUNK")
+    odd_junk_end_b.push_u32_le(3u32)
+    odd_junk_end_b.push_str("abc")
+    let odd_junk_end: Vec<u8> = std.bytes.Bytes.into_vec(odd_junk_end_b)
+    let .Ok(odd_junk_span) = try parse_wav_header(odd_junk_end.view_of()) else {
+        assert false
+        return
+    }
+    assert odd_junk_span.frame_count == 1u64
+
+    // Odd-length final mono PCM24 data chunk (3 bytes) at exact riff_end without pad byte
+    let odd_data_end_b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(48u64)
+    odd_data_end_b.push_str("RIFF")
+    odd_data_end_b.push_u32_le(39u32)
+    odd_data_end_b.push_str("WAVE")
+    odd_data_end_b.push_str("fmt ")
+    odd_data_end_b.push_u32_le(16u32)
+    odd_data_end_b.push_u16_le(1u16)
+    odd_data_end_b.push_u16_le(1u16)
+    odd_data_end_b.push_u32_le(48_000u32)
+    odd_data_end_b.push_u32_le(144_000u32)
+    odd_data_end_b.push_u16_le(3u16)
+    odd_data_end_b.push_u16_le(24u16)
+    odd_data_end_b.push_str("data")
+    odd_data_end_b.push_u32_le(3u32)
+    odd_data_end_b.push_u24_le(0x000102u32)
+    let odd_data_end: Vec<u8> = std.bytes.Bytes.into_vec(odd_data_end_b)
+    let .Ok(odd_data_span) = try parse_wav_header(odd_data_end.view_of()) else {
+        assert false
+        return
+    }
+    assert odd_data_span.frame_count == 1u64
+    assert odd_data_span.data_byte_len == 3u64
+
     // UnalignedDataLength (3 bytes for 2-byte mono PCM16 frames)
     let three_bytes: [u8] = [0u8, 0u8, 0u8]
     let unaligned: Vec<u8> = build_pcm_wav(1u16, 1u16, 48_000u32, 96_000u32, 2u16, 16u16, empty_extra, three_bytes)
     assert (try parse_wav_header(unaligned.view_of())) is .Err(Error.UnalignedDataLength)
 
-    // SampleCountNotFrameAligned on stereo encode
+    // Encode sample-count guard for Mono and Stereo (alignment and MAX_WAV_FRAMES boundary)
+    let .Ok(mono_spec) = try WavSpec.build(48_000u32, ChannelLayout.Mono, PcmBitDepth.Pcm16) else {
+        assert false
+        return
+    }
+    let .Ok(mono_ok_frames) = try validate_encode_sample_count(mono_spec, MAX_WAV_FRAMES) else {
+        assert false
+        return
+    }
+    assert mono_ok_frames == MAX_WAV_FRAMES
+    assert (try validate_encode_sample_count(mono_spec, MAX_WAV_FRAMES + 1u64))
+        is .Err(Error.FrameLimitExceeded)
+
+    // SampleCountNotFrameAligned on stereo encode and guard helper
     let .Ok(stereo_spec) = try WavSpec.build(48_000u32, ChannelLayout.Stereo, PcmBitDepth.Pcm16) else {
         assert false
         return
     }
     let odd_samples: [i64] = [0i64, 0i64, 0i64]
     assert (try encode_wav_q30(stereo_spec, odd_samples)) is .Err(Error.SampleCountNotFrameAligned)
+    assert (try validate_encode_sample_count(stereo_spec, 3u64))
+        is .Err(Error.SampleCountNotFrameAligned)
+    let .Ok(stereo_ok_frames) = try validate_encode_sample_count(stereo_spec, MAX_WAV_FRAMES * 2u64) else {
+        assert false
+        return
+    }
+    assert stereo_ok_frames == MAX_WAV_FRAMES
+    assert (try validate_encode_sample_count(stereo_spec, (MAX_WAV_FRAMES + 1u64) * 2u64))
+        is .Err(Error.FrameLimitExceeded)
 
     // FrameLimitExceeded with a synthetic 11_520_001-frame mono PCM16 buffer (23 MB)
     let limit_samples: u64 = MAX_WAV_FRAMES + 1u64

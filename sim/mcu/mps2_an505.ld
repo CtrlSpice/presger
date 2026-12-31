@@ -26,6 +26,7 @@ SECTIONS
     {
         *(.text*)
         *(.rodata*)
+        . = ALIGN(4);
     } > FLASH
 
     .mailbox 0x20000000 (NOLOAD) : ALIGN(4)
@@ -33,9 +34,22 @@ SECTIONS
         KEEP(*(.mailbox))
     } > RAM
 
+    .data : ALIGN(4)
+    {
+        _sdata = .;
+        *(.data*)
+        . = ALIGN(4);
+        _edata = .;
+    } > RAM AT> FLASH
+
+    _sidata = LOADADDR(.data);
+
     .bss (NOLOAD) : ALIGN(4)
     {
+        _sbss = .;
         *(.bss*)
         *(COMMON)
+        . = ALIGN(4);
+        _ebss = .;
     } > RAM
 }

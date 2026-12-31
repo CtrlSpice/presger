@@ -30,6 +30,8 @@ priv fn check_ceiling_and_monotonicity(
     // and leaves in-range samples unchanged.
     let clamped: i64 = env.clamp_sample_q30(sample_q30)
     if sample_q30 >= -peak_q30 && sample_q30 <= peak_q30 && clamped != sample_q30 { return false }
+    if sample_q30 > peak_q30 && clamped != peak_q30 { return false }
+    if sample_q30 < -peak_q30 && clamped != -peak_q30 { return false }
     clamped <= peak_q30 && clamped >= -peak_q30 && peak_q30 <= FULL_SCALE_Q30
 }
 
