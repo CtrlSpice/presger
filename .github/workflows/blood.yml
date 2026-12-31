@@ -76,6 +76,6 @@ jobs:
         shell: bash
         run: blood pkg fetch
 
-      - name: Verify Blood packages, proofs, and fuzzers
+      - name: Verify Blood packages, property tests, and fuzzers
         shell: bash
         run: make verify

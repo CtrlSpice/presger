@@ -22,9 +22,10 @@ The items below are planned software, simulation, and future hardware directions
 
 ## Quick start
 
-Requires [Blood `v0.0.23`](https://github.com/anomalyco/blood/releases/tag/v0.0.23) and GNU Make:
+Requires [Blood `v0.0.23`](https://github.com/anomalyco/blood/releases/tag/v0.0.23), Clang, and GNU Make:
 
 ```bash
+blood pkg fetch
 make verify
 ```
 
