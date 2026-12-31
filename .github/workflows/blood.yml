@@ -2,7 +2,6 @@ name: Blood
 
 on:
   pull_request:
-    branches: [main]
   push:
     branches: [main]
   workflow_dispatch:
@@ -27,6 +26,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Verify Clang toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v clang >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y clang
+          fi
+          clang --version
 
       - name: Cache Blood toolchain
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -56,6 +65,16 @@ jobs:
           ln -sfn "../default/blood" "${HOME}/.blood/bin/blood"
           echo "${HOME}/.blood/bin" >> "$GITHUB_PATH"
           "${HOME}/.blood/bin/blood" --version
+
+      - name: Cache Blood locked packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/blood/v1/pkgs
+          key: blood-pkgs-${{ runner.os }}-${{ runner.arch }}-${{ env.BLOOD_VERSION }}-${{ hashFiles('package.lock') }}
+
+      - name: Fetch locked Blood packages
+        shell: bash
+        run: blood pkg fetch
 
       - name: Verify Blood packages, proofs, and fuzzers
         shell: bash
