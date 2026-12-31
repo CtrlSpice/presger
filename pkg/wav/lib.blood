@@ -1,0 +1,415 @@
+namespace wav
+
+/// Lowest supported PCM sample rate in Hz.
+pub const MIN_SAMPLE_RATE_HZ: u32 = 8_000u32
+
+/// Highest supported PCM sample rate in Hz.
+pub const MAX_SAMPLE_RATE_HZ: u32 = 192_000u32
+
+/// Upper bound on decoded or encoded frames (60 s at 192 kHz) to prevent unbounded allocation.
+pub const MAX_WAV_FRAMES: u64 = 11_520_000u64
+
+/// Minimum signed 16-bit PCM sample value.
+pub const PCM16_MIN: i32 = -32_768i32
+
+/// Maximum signed 16-bit PCM sample value.
+pub const PCM16_MAX: i32 = 32_767i32
+
+/// Minimum signed 24-bit PCM sample value.
+pub const PCM24_MIN: i32 = -8_388_608i32
+
+/// Maximum signed 24-bit PCM sample value.
+pub const PCM24_MAX: i32 = 8_388_607i32
+
+priv const PCM16_TO_Q30_SHIFT_SCALE: i64 = 32_768i64
+priv const PCM16_ROUND_HALF: i64 = 16_384i64
+priv const PCM24_TO_Q30_SHIFT_SCALE: i64 = 128i64
+priv const PCM24_ROUND_HALF: i64 = 64i64
+
+/// Supported channel layouts for personal-audio test fixtures.
+@derive(Copy, Eq, Show)
+pub enum ChannelLayout {
+    Mono
+    Stereo
+}
+
+pub fn ChannelLayout.channel_count(layout: ChannelLayout) -> u16 {
+    match layout {
+        .Mono => 1u16
+        .Stereo => 2u16
+    }
+}
+
+/// Supported uncompressed integer PCM bit depths.
+@derive(Copy, Eq, Show)
+pub enum PcmBitDepth {
+    Pcm16
+    Pcm24
+}
+
+pub fn PcmBitDepth.bits_per_sample(depth: PcmBitDepth) -> u16 {
+    match depth {
+        .Pcm16 => 16u16
+        .Pcm24 => 24u16
+    }
+}
+
+pub fn PcmBitDepth.bytes_per_sample(depth: PcmBitDepth) -> u64 {
+    match depth {
+        .Pcm16 => 2u64
+        .Pcm24 => 3u64
+    }
+}
+
+/// Errors returned while validating PCM container specifications or framing.
+@derive(Copy, Eq, Show)
+pub enum Error {
+    InvalidSampleRate
+    TruncatedHeader
+    InvalidRiffHeader
+    UnsupportedAudioFormat
+    UnsupportedChannelCount
+    UnsupportedBitDepth
+    InvalidBlockAlign
+    InvalidByteRate
+    MalformedFmtChunk
+    DuplicateFmtChunk
+    DuplicateDataChunk
+    MissingFmtChunk
+    MissingDataChunk
+    ChunkOutOfBounds
+    FrameLimitExceeded
+    UnalignedDataLength
+    SampleCountNotFrameAligned
+}
+
+/// Validated PCM WAV format specification.
+/// Fields are private so callers cannot construct out-of-range sample rates.
+@derive(Copy, Eq, Show)
+pub struct WavSpec {
+    priv sample_rate_hz: u32
+    priv channels: ChannelLayout
+    priv bit_depth: PcmBitDepth
+}
+
+/// Builds a validated `WavSpec` when `sample_rate_hz` is in `[MIN_SAMPLE_RATE_HZ, MAX_SAMPLE_RATE_HZ]`.
+pub fn WavSpec.build(
+    sample_rate_hz: u32,
+    channels: ChannelLayout,
+    bit_depth: PcmBitDepth,
+) -> WavSpec fails { Error } {
+    if sample_rate_hz < MIN_SAMPLE_RATE_HZ || sample_rate_hz > MAX_SAMPLE_RATE_HZ {
+        fail .InvalidSampleRate
+    }
+    WavSpec {
+        sample_rate_hz
+        channels
+        bit_depth
+    }
+}
+
+pub fn WavSpec.sample_rate_hz(spec: WavSpec) -> u32 { spec.sample_rate_hz }
+
+pub fn WavSpec.channels(spec: WavSpec) -> ChannelLayout { spec.channels }
+
+pub fn WavSpec.bit_depth(spec: WavSpec) -> PcmBitDepth { spec.bit_depth }
+
+pub fn WavSpec.block_align(spec: WavSpec) -> u16 {
+    spec.channels.channel_count() * (spec.bit_depth.bits_per_sample() / 8u16)
+}
+
+pub fn WavSpec.byte_rate(spec: WavSpec) -> u32 {
+    spec.sample_rate_hz * spec.block_align().to_u32()
+}
+
+/// Parsed byte span for the PCM `data` chunk within a WAV byte slice.
+@derive(Copy, Eq, Show)
+pub struct WavDataSpan {
+    pub spec: WavSpec
+    pub data_offset: u64
+    pub data_byte_len: u64
+    pub frame_count: u64
+}
+
+/// Decoded interleaved Q1.30 samples paired with their validated WAV specification.
+@derive(Eq, Show)
+pub struct DecodedWav {
+    pub spec: WavSpec
+    pub samples_q30: Vec<i64>
+}
+
+/// Converts a signed 16-bit PCM sample to Q1.30, clamping input to `[PCM16_MIN, PCM16_MAX]`.
+@budget(max_heap_allocs: 0)
+pub fn pcm16_to_q30(sample_pcm16: i32) -> i64 {
+    let clamped: i32 = if sample_pcm16 < PCM16_MIN {
+        PCM16_MIN
+    } else if sample_pcm16 > PCM16_MAX {
+        PCM16_MAX
+    } else {
+        sample_pcm16
+    }
+    clamped.to_i64() * PCM16_TO_Q30_SHIFT_SCALE
+}
+
+/// Converts a Q1.30 sample to signed 16-bit PCM with rounding and saturation across all `i64`.
+@budget(max_heap_allocs: 0)
+pub fn q30_to_pcm16(sample_q30: i64) -> i32 {
+    if sample_q30 <= -acoustics.FULL_SCALE_Q30 {
+        return PCM16_MIN
+    }
+    if sample_q30 >= acoustics.FULL_SCALE_Q30 - PCM16_TO_Q30_SHIFT_SCALE {
+        return PCM16_MAX
+    }
+    // Shifted value is non-negative so division rounds monotonically toward zero.
+    let shifted: i64 = sample_q30 + acoustics.FULL_SCALE_Q30
+    (((shifted + PCM16_ROUND_HALF) / PCM16_TO_Q30_SHIFT_SCALE) - 32_768i64).to_i32()
+}
+
+/// Converts a signed 24-bit PCM sample to Q1.30, clamping input to `[PCM24_MIN, PCM24_MAX]`.
+@budget(max_heap_allocs: 0)
+pub fn pcm24_to_q30(sample_pcm24: i32) -> i64 {
+    let clamped: i32 = if sample_pcm24 < PCM24_MIN {
+        PCM24_MIN
+    } else if sample_pcm24 > PCM24_MAX {
+        PCM24_MAX
+    } else {
+        sample_pcm24
+    }
+    clamped.to_i64() * PCM24_TO_Q30_SHIFT_SCALE
+}
+
+/// Converts a Q1.30 sample to signed 24-bit PCM with rounding and saturation across all `i64`.
+@budget(max_heap_allocs: 0)
+pub fn q30_to_pcm24(sample_q30: i64) -> i32 {
+    if sample_q30 <= -acoustics.FULL_SCALE_Q30 {
+        return PCM24_MIN
+    }
+    if sample_q30 >= acoustics.FULL_SCALE_Q30 - PCM24_TO_Q30_SHIFT_SCALE {
+        return PCM24_MAX
+    }
+    // Shifted value is non-negative so division rounds monotonically toward zero.
+    let shifted: i64 = sample_q30 + acoustics.FULL_SCALE_Q30
+    (((shifted + PCM24_ROUND_HALF) / PCM24_TO_Q30_SHIFT_SCALE) - 8_388_608i64).to_i32()
+}
+
+priv fn match_tag(bytes: [u8], offset: u64, b0: u8, b1: u8, b2: u8, b3: u8) -> bool {
+    bytes[offset] == b0
+        && bytes[offset + 1u64] == b1
+        && bytes[offset + 2u64] == b2
+        && bytes[offset + 3u64] == b3
+}
+
+@derive(Copy, Eq, Show)
+priv struct RawDataChunk {
+    offset: u64
+    byte_len: u64
+}
+
+/// Parses RIFF/WAVE chunk framing and validates the PCM `fmt ` and `data` headers
+/// without heap allocation.
+@budget(max_heap_allocs: 0)
+pub fn parse_wav_header(bytes: [u8]) -> WavDataSpan fails { Error } {
+    if bytes.len() < 12u64 {
+        fail .TruncatedHeader
+    }
+    // Inline magic comparisons avoid heap allocation: "RIFF" and "WAVE".
+    if !match_tag(bytes, 0u64, 82u8, 73u8, 70u8, 70u8)
+        || !match_tag(bytes, 8u64, 87u8, 65u8, 86u8, 69u8)
+    {
+        fail .InvalidRiffHeader
+    }
+    let riff_size: u64 = std.bytes.load_u32_le(bytes, 4u64).to_u64()
+    if riff_size < 4u64 {
+        fail .InvalidRiffHeader
+    }
+    if riff_size > bytes.len() - 8u64 {
+        fail .ChunkOutOfBounds
+    }
+    let riff_end: u64 = 8u64 + riff_size
+
+    let parsed_spec: Option<WavSpec> = .None
+    let data_chunk: Option<RawDataChunk> = .None
+
+    let offset: u64 = 12u64
+    while offset < riff_end {
+        if riff_end - offset < 8u64 {
+            fail .ChunkOutOfBounds
+        }
+        let chunk_size: u64 = std.bytes.load_u32_le(bytes, offset + 4u64).to_u64()
+        let payload_start: u64 = offset + 8u64
+        if chunk_size > riff_end - payload_start {
+            fail .ChunkOutOfBounds
+        }
+        let payload_end: u64 = payload_start + chunk_size
+
+        if match_tag(bytes, offset, 102u8, 109u8, 116u8, 32u8) {
+            // "fmt " chunk
+            if parsed_spec is .Some(_) {
+                fail .DuplicateFmtChunk
+            }
+            if chunk_size < 16u64 {
+                fail .MalformedFmtChunk
+            }
+
+            let audio_format: u16 = std.bytes.load_u16_le(bytes, payload_start)
+            if audio_format != 1u16 {
+                fail .UnsupportedAudioFormat
+            }
+            if chunk_size == 18u64 {
+                let cb_size: u16 = std.bytes.load_u16_le(bytes, payload_start + 16u64)
+                if cb_size != 0u16 {
+                    fail .MalformedFmtChunk
+                }
+            } else if chunk_size != 16u64 {
+                fail .MalformedFmtChunk
+            }
+            let channel_count: u16 = std.bytes.load_u16_le(bytes, payload_start + 2u64)
+            let channels: ChannelLayout = if channel_count == 1u16 {
+                ChannelLayout.Mono
+            } else if channel_count == 2u16 {
+                ChannelLayout.Stereo
+            } else {
+                fail .UnsupportedChannelCount
+            }
+            let sample_rate_hz: u32 = std.bytes.load_u32_le(bytes, payload_start + 4u64)
+            let byte_rate: u32 = std.bytes.load_u32_le(bytes, payload_start + 8u64)
+            let block_align: u16 = std.bytes.load_u16_le(bytes, payload_start + 12u64)
+            let bits_per_sample: u16 = std.bytes.load_u16_le(bytes, payload_start + 14u64)
+            let bit_depth: PcmBitDepth = if bits_per_sample == 16u16 {
+                PcmBitDepth.Pcm16
+            } else if bits_per_sample == 24u16 {
+                PcmBitDepth.Pcm24
+            } else {
+                fail .UnsupportedBitDepth
+            }
+            let spec: WavSpec = WavSpec.build(sample_rate_hz, channels, bit_depth)?
+            if block_align != spec.block_align() {
+                fail .InvalidBlockAlign
+            }
+            if byte_rate != spec.byte_rate() {
+                fail .InvalidByteRate
+            }
+            parsed_spec = .Some(spec)
+        } else if match_tag(bytes, offset, 100u8, 97u8, 116u8, 97u8) {
+            // "data" chunk
+            if data_chunk is .Some(_) {
+                fail .DuplicateDataChunk
+            }
+            data_chunk = .Some(RawDataChunk {
+                offset: payload_start
+                byte_len: chunk_size
+            })
+        }
+
+        // RIFF chunks are padded to even byte offsets when a pad byte fits inside the container.
+        offset = if chunk_size % 2u64 == 1u64 && payload_end < riff_end {
+            payload_end + 1u64
+        } else {
+            payload_end
+        }
+    }
+
+    let .Some(spec) = parsed_spec else {
+        fail .MissingFmtChunk
+    }
+    let .Some(raw_data) = data_chunk else {
+        fail .MissingDataChunk
+    }
+    let block_align_u64: u64 = spec.block_align().to_u64()
+    if raw_data.byte_len % block_align_u64 != 0u64 {
+        fail .UnalignedDataLength
+    }
+    let frame_count: u64 = raw_data.byte_len / block_align_u64
+    if frame_count > MAX_WAV_FRAMES {
+        fail .FrameLimitExceeded
+    }
+    WavDataSpan {
+        spec
+        data_offset: raw_data.offset
+        data_byte_len: raw_data.byte_len
+        frame_count
+    }
+}
+
+/// Decodes a validated PCM16 or PCM24 WAV byte slice into interleaved Q1.30 samples.
+pub fn decode_wav_q30(bytes: [u8]) -> DecodedWav fails { Error } {
+    let span: WavDataSpan = parse_wav_header(bytes)?
+    let channels: u64 = span.spec.channels().channel_count().to_u64()
+    let total_samples: u64 = span.frame_count * channels
+    let samples_q30: Vec<i64> = Vec.with_capacity(total_samples)
+    let i: u64 = 0u64
+    match span.spec.bit_depth() {
+        .Pcm16 => {
+            while i < total_samples {
+                let sample: i32 = std.bytes.load_i16_le(bytes, span.data_offset + i * 2u64).to_i32()
+                samples_q30.push(pcm16_to_q30(sample))
+                i = i + 1u64
+            }
+        }
+        .Pcm24 => {
+            while i < total_samples {
+                let sample: i32 = std.bytes.load_i24_le(bytes, span.data_offset + i * 3u64)
+                samples_q30.push(pcm24_to_q30(sample))
+                i = i + 1u64
+            }
+        }
+    }
+    DecodedWav {
+        spec: span.spec
+        samples_q30
+    }
+}
+
+/// Encodes interleaved Q1.30 samples into a standard RIFF/WAVE PCM16 or PCM24 byte buffer.
+pub fn encode_wav_q30(spec: WavSpec, samples_q30: [i64]) -> Vec<u8> fails { Error } {
+    let channel_count: u64 = spec.channels().channel_count().to_u64()
+    if samples_q30.len() % channel_count != 0u64 {
+        fail .SampleCountNotFrameAligned
+    }
+    let frame_count: u64 = samples_q30.len() / channel_count
+    if frame_count > MAX_WAV_FRAMES {
+        fail .FrameLimitExceeded
+    }
+    let data_byte_len: u64 = samples_q30.len() * spec.bit_depth().bytes_per_sample()
+    let pad_byte: u64 = data_byte_len % 2u64
+    let riff_size: u64 = 36u64 + data_byte_len + pad_byte
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(8u64 + riff_size)
+
+    out.push_str("RIFF")
+    out.push_u32_le(riff_size.to_u32())
+    out.push_str("WAVE")
+    out.push_str("fmt ")
+    out.push_u32_le(16u32)
+    out.push_u16_le(1u16)
+    out.push_u16_le(spec.channels().channel_count())
+    out.push_u32_le(spec.sample_rate_hz())
+    out.push_u32_le(spec.byte_rate())
+    out.push_u16_le(spec.block_align())
+    out.push_u16_le(spec.bit_depth().bits_per_sample())
+    out.push_str("data")
+    out.push_u32_le(data_byte_len.to_u32())
+
+    let i: u64 = 0u64
+    match spec.bit_depth() {
+        .Pcm16 => {
+            while i < samples_q30.len() {
+                let pcm: i32 = q30_to_pcm16(samples_q30[i])
+                let raw: u16 = if pcm < 0i32 { (pcm + 65_536i32).to_u16() } else { pcm.to_u16() }
+                out.push_u16_le(raw)
+                i = i + 1u64
+            }
+        }
+        .Pcm24 => {
+            while i < samples_q30.len() {
+                let pcm: i32 = q30_to_pcm24(samples_q30[i])
+                let raw: u32 = if pcm < 0i32 { (pcm + 16_777_216i32).to_u32() } else { pcm.to_u32() }
+                out.push_u24_le(raw)
+                i = i + 1u64
+            }
+        }
+    }
+    if pad_byte == 1u64 {
+        out.push_byte(0u8)
+    }
+    std.bytes.Bytes.into_vec(out)
+}

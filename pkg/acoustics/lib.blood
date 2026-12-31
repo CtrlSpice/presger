@@ -100,9 +100,7 @@ pub fn BandEnvelope.target_output_mdb(env: BandEnvelope, in_mdb: i32) -> i32 {
         lifted_low
     }
     if in_mdb <= env.knee_mdb {
-        if env.knee_mdb == env.expansion_floor_mdb {
-            return effective_low.to_i32()
-        }
+        // in_mdb <= expansion_floor_mdb returned above, so expansion_floor_mdb < in_mdb <= knee_mdb and span_in > 0.
         let span_in: i64 = (env.knee_mdb - env.expansion_floor_mdb).to_i64()
         let pos: i64 = (in_mdb - env.expansion_floor_mdb).to_i64()
         let floor64: i64 = env.expansion_floor_mdb.to_i64()

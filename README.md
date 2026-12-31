@@ -4,13 +4,14 @@ Clean-room personal-audio digital signal processing (`DSP`) core written in Bloo
 
 `presger` is designed around universal personal ear response profiles (bass lift, mid contour, treble lift, flat pass-through, and on-demand room attenuation with tight per-band comfort ceilings). All acoustic calculations stay pure (`caps: []`), keeping hardware I/O, clocks, and telemetry export at the edges.
 
-> **Status:** `presger` is experimental, non-commercial personal-audio software and acoustic simulation research at an early software-first stage. Only `pkg/acoustics` is implemented today, with no shipping hardware or firmware.
+> **Status:** `presger` is experimental, non-commercial personal-audio software and acoustic simulation research at an early software-first stage. Only `pkg/acoustics`, `pkg/wav`, compile-fail privacy probes, and optional local simulation smoke harnesses (`sim/`) are implemented today, with no multi-band loudness equalization pipeline or shipping hardware/firmware yet.
 
 ## Implemented and verified today
 
-- **Pure fixed-point band envelopes (`pkg/acoustics`):** `BandEnvelope` in Blood `v0.0.23` (`caps: []`, pure package) keeps private validated fields constructed via `BandEnvelope.build`, rejecting negative floors, `knee_mdb` below the floor, `comfort_ceiling_mdb` at or below `knee_mdb` or above `115.0 dB SPL`, negative max gain, and out-of-range Q1.30 peak amplitudes.
-- **Zero-allocation hot paths:** `target_output_mdb` and `clamp_sample_q30` carry `@budget(max_heap_allocs: 0)` and operate in fixed-point milli-decibels and Q1.30.
-- **Verification suite:** Unit tests check rejected floor, `knee_mdb`, and `comfort_ceiling_mdb` bounds plus example treble-lift, bass-lift, and treble-shield envelopes. Property tests (`pkg/verify`) and VM shrinking fuzz targets check monotonicity, personal comfort ceilings (`comfort_ceiling_mdb <= 115.0 dB SPL`), and Q1.30 peak bounds.
+- **Pure fixed-point band envelopes (`pkg/acoustics`):** Validated `BandEnvelope` in Blood `v0.0.23` (`caps: []`, pure package) keeps private fields constructed via `BandEnvelope.build`, with zero-allocation (`@budget(max_heap_allocs: 0)`) `target_output_mdb` and `clamp_sample_q30` plus unit, property (`pkg/verify`), and VM shrinking fuzz checks covering monotonicity, personal comfort ceilings (`comfort_ceiling_mdb <= 115.0 dB SPL`), and Q1.30 peak bounds.
+- **Pure RIFF/WAVE PCM framing (`pkg/wav`):** `caps: []` package implementing PCM16 and PCM24 framing with zero-allocation Q1.30 conversion and header parsing (`@budget(max_heap_allocs: 0)`), RIFF word alignment, a frame-limit cap against unbounded allocation, and property/fuzz tests.
+- **Compile-fail privacy probes (`scripts/test-compile-fail.sh`):** Included in `make verify` via `make compile-fail`, confirming that private struct literals for `BandEnvelope` and `WavSpec` are rejected outside their modules.
+- **Optional local simulation smoke harnesses (`sim/`):** Run separately via `make sim-check` (writing artifacts under gitignored `build/sim/`), covering Verilator and Yosys RTL clamp equivalence, a bare-metal ARM Cortex-M33 QEMU and optional Renode fixed-point smoke binary, and a Build123d parametric universal ear-tip collar and snap-clip mating ring (`STEP`/`3MF`) paired with a `soundfile`/`sox`-verified 24-bit stereo WAV fixture.
 
 ## Planned scope (not yet implemented)
 
@@ -28,6 +29,8 @@ Requires [Blood `v0.0.23`](https://github.com/anomalyco/blood/releases/tag/v0.0.
 blood pkg fetch
 make verify
 ```
+
+Optionally run `make sim-check` to execute the local RTL, MCU, CAD, and WAV fixture smoke harnesses when Verilator, Yosys, `arm-none-eabi-gcc`, QEMU (and optionally Renode), SoX, and the local Build123d Python environment (`PRESGER_PYTHON`) are installed.
 
 ## Contributing policy
 
