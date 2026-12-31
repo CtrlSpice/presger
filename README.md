@@ -1,21 +1,31 @@
 # presger
 
-Open-hardware, formally verified clinical-grade in-ear hearing monitors and OpenTelemetry real-ear fitting tools.
+Clean-room personal-audio digital signal processing (`DSP`) core written in Blood, with acoustic simulation and canal-reference calibration planned.
 
-`presger` is a clean-room open engineering project built for **every** hearing profile (age-related high-frequency loss, flat loss, cookie-bite, ski-slope, and reverse-slope low-frequency loss paired with loudness recruitment or high-frequency hyperacusis). Rather than locking wearers behind proprietary clinic software, glued batteries, or crippled Bluetooth dongles, `presger` combines:
+`presger` is designed around universal personal ear response profiles (bass lift, mid contour, treble lift, flat pass-through, and on-demand room attenuation with tight per-band comfort ceilings). All acoustic calculations stay pure (`caps: []`), keeping hardware I/O, clocks, and telemetry export at the edges.
 
-- **Formally verified zero-allocation DSP in Blood (`pkg/acoustics`):** Pure fixed-point per-band dynamic range envelopes (`caps: []`, `@budget(max_heap_allocs: 0)`) verified with `pkg/verify` property and fuzz tests so no sub-band or sample can ever cross a wearer's personal discomfort ceiling (`UCL`) or `115.0 dB SPL`.
-- **Clean-room open audiology and real-ear measurement:** Grounded strictly in published acoustic science (`DSL v5`, `NAL-NL2`, `CAM2`) and open academic references (`OpenMHA`, `Tympan`), pairing outward ear-bowl faceplate microphones (clear of sliding hair) with an inward canal probe microphone for continuous closed-loop Real-Ear Measurement (`REM`).
-- **Right-to-repair, `IP67` BC-rainproof custom `Shore 40A` shells and open connectivity:** Soft medical-silicone ear-bowl (`concha`) shells cast around a fluorosilicone `O-ring` twist-lock electronics capsule (using **adhesive `Gore` / `Saati` `ePTFE` breathable hydrophobic acoustic membranes** over every microphone and sound bore, conformal-coated internal boards, and sealed gold pogo charging pads—zero USB holes and zero glued seams, shrugging off sideways coastal downpours, sweat, and puddle drops while keeping the coin cell user-replaceable!), standard multipoint Bluetooth LE Audio (`LC3` + `Auracast`) plus optional `T-coil`, and a 3D-printable `Qi` pocket charging case.
-- **Live OpenTelemetry self-fitting:** Streams real-time sub-band gain, coherence, and safety-ceiling telemetry to [`otel-desktop-viewer`](https://github.com/CtrlSpice/otel-desktop-viewer) so wearers and community makerspaces can fit and verify real acoustic environments transparently.
+> **Status:** `presger` is experimental, non-commercial personal-audio software and acoustic simulation research at an early software-first stage. Only `pkg/acoustics` is implemented today, with no shipping hardware or firmware.
 
-> **Status & disclaimer:** `presger` is experimental open-source engineering research and non-commercial community hardware documentation, not a certified commercial medical device.
+## Implemented and verified today
+
+- **Pure fixed-point band envelopes (`pkg/acoustics`):** `BandEnvelope` in Blood `v0.0.23` (`caps: []`, pure package) keeps private validated fields constructed via `BandEnvelope.build`, rejecting negative floors, `knee_mdb` below the floor, `comfort_ceiling_mdb` at or below `knee_mdb` or above `115.0 dB SPL`, negative max gain, and out-of-range Q1.30 peak amplitudes.
+- **Zero-allocation hot paths:** `target_output_mdb` and `clamp_sample_q30` carry `@budget(max_heap_allocs: 0)` and operate in fixed-point milli-decibels and Q1.30.
+- **Verification suite:** Unit tests check rejected floor, `knee_mdb`, and `comfort_ceiling_mdb` bounds plus example treble-lift, bass-lift, and treble-shield envelopes. Property tests (`pkg/verify`) and VM shrinking fuzz targets check monotonicity, personal comfort ceilings (`comfort_ceiling_mdb <= 115.0 dB SPL`), and Q1.30 peak bounds.
+
+## Planned scope (not yet implemented)
+
+The items below are planned software, simulation, and future hardware directions. None of them are built yet.
+
+- **Acoustic simulation and loudness equalization:** Software-first acoustic simulation and clean-room psychoacoustic loudness equalization grounded in peer-reviewed publications (`CAM2` / Moore et al. 2010) and open academic `DSP` references (`OpenMHA`, `Tympan`), targeting universal personal ear response profiles (`EarProfile`) and closed-loop canal-reference acoustic calibration (`canal_reference_cal`).
+- **OpenTelemetry acoustic tracing:** Planned export of sub-band gain, coherence, and comfort-ceiling telemetry at the I/O edge to [`otel-desktop-viewer`](https://github.com/CtrlSpice/otel-desktop-viewer).
+- **Serviceable modular personal-audio architecture:** A future direction once software and acoustic simulation are validated, aiming for right-to-repair modularity with user-replaceable batteries, unglued serviceable assemblies, breathable `PTFE` acoustic membranes, and standard Bluetooth LE Audio (`LC3` and `Auracast`) connectivity.
 
 ## Quick start
 
-Requires [Blood `v0.0.23`](https://github.com/anomalyco/blood/releases/tag/v0.0.23) and GNU Make:
+Requires [Blood `v0.0.23`](https://github.com/anomalyco/blood/releases/tag/v0.0.23), Clang, and GNU Make:
 
 ```bash
+blood pkg fetch
 make verify
 ```
 
